@@ -41,10 +41,10 @@ function request(client, event, payload) {
   return new Promise((resolve) => client.emit(event, payload, resolve));
 }
 
-function nextRoomState(client, code) {
+function nextRoomState(client, code, matches = () => true) {
   return new Promise((resolve) => {
     const handler = (state) => {
-      if (state.code !== code) return;
+      if (state.code !== code || !matches(state)) return;
       client.off("room:state", handler);
       resolve(state);
     };
@@ -77,15 +77,23 @@ test("private rooms validate turns and persist a reconnectable game across resta
   const created = await request(creator, "room:create", {
     startingFen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
     colorPreference: "white",
+    whiteName: "Ada",
+    blackName: "Grace",
   });
   assert.equal(created.ok, true);
   assert.equal(created.color, "white");
+  assert.equal(created.room.players.white.name, "Ada");
+  assert.equal(created.room.players.black.name, "Grace");
   assert.match(created.room.code, /^[A-Z2-9]{8}$/);
 
-  const joined = await request(joiner, "room:join", { code: created.room.code.toLowerCase() });
+  const joined = await request(joiner, "room:join", {
+    code: created.room.code.toLowerCase(),
+    blackName: "Not the creator's choice",
+  });
   assert.equal(joined.ok, true);
   assert.equal(joined.color, "black");
   assert.equal(joined.room.status, "playing");
+  assert.equal(joined.room.players.black.name, "Grace");
 
   const duplicateJoin = await request(joiner, "room:join", { code: created.room.code });
   assert.equal(duplicateJoin.ok, false);
@@ -130,7 +138,44 @@ test("private rooms validate turns and persist a reconnectable game across resta
   assert.equal(restored.ok, true);
   assert.equal(restored.color, "white");
   assert.equal(restored.room.moves.length, 1);
+  assert.equal(restored.room.players.white.name, "Ada");
+  assert.equal(restored.room.players.black.name, "Grace");
   assert.equal(restored.room.fen, "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1");
+});
+
+test("resigning ends the online game with the opponent as the winner", async (t) => {
+  const dataDirectory = await createTemporaryDataDirectory();
+  const server = await startRoomServer(dataDirectory);
+  const white = await connect(server.url);
+  const black = await connect(server.url);
+  t.after(async () => {
+    white.disconnect();
+    black.disconnect();
+    await server.close();
+  });
+
+  const created = await request(white, "room:create", {
+    startingFen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    colorPreference: "white",
+  });
+  assert.equal(created.room.players.white.name, "NN");
+  assert.equal(created.room.players.black.name, "NN");
+  const joined = await request(black, "room:join", { code: created.room.code });
+  assert.equal(joined.room.players.black.name, "NN");
+  const isFinished = (state) => state.status === "finished";
+  const whiteState = nextRoomState(white, created.room.code, isFinished);
+  const blackState = nextRoomState(black, created.room.code, isFinished);
+
+  const resigned = await request(white, "room:leave", {
+    code: created.room.code,
+    seatToken: created.seatToken,
+  });
+  assert.equal(resigned.ok, true);
+  const [whiteRoom, blackRoom] = await Promise.all([whiteState, blackState]);
+  assert.equal(whiteRoom.status, "finished");
+  assert.deepEqual(whiteRoom.result, { winner: "black", reason: "resignation" });
+  assert.deepEqual(blackRoom.result, whiteRoom.result);
+  assert.equal(joined.color, "black");
 });
 
 test("PostgreSQL room storage associates completed games with server-resolved guest profiles", async (t) => {
@@ -174,6 +219,8 @@ test("PostgreSQL room storage associates completed games with server-resolved gu
           roomCode: game.roomCode,
           mode: game.mode,
           color: game.whiteUserId === userId ? "white" : "black",
+          whiteName: game.whiteName,
+          blackName: game.blackName,
           result: game.result,
           reason: game.reason,
           finishedAt: new Date(game.finishedAt).toISOString(),
@@ -212,6 +259,8 @@ test("PostgreSQL room storage associates completed games with server-resolved gu
     startingFen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
     colorPreference: "white",
     guestToken: "white-guest-token",
+    whiteName: "Ada",
+    blackName: "Turing",
     userId: "attacker-controlled-id",
   });
   const joined = await request(blackClient, "room:join", {
@@ -243,6 +292,8 @@ test("PostgreSQL room storage associates completed games with server-resolved gu
   const savedGame = savedGames.get(created.room.code);
   assert.equal(savedGame.whiteUserId, guestIds.get("white-guest-token"));
   assert.equal(savedGame.blackUserId, guestIds.get("black-guest-token"));
+  assert.equal(savedGame.whiteName, "Ada");
+  assert.equal(savedGame.blackName, "Turing");
   assert.equal(savedGame.result, "white");
   assert.equal(savedGame.reason, "checkmate");
   assert.equal(savedGame.moves.length, 7);
@@ -251,6 +302,8 @@ test("PostgreSQL room storage associates completed games with server-resolved gu
   assert.equal(history.stats.games, 1);
   assert.equal(history.stats.wins, 1);
   assert.equal(history.games[0].reason, "checkmate");
+  assert.equal(history.games[0].whiteName, "Ada");
+  assert.equal(history.games[0].blackName, "Turing");
   const deleted = await request(whiteClient, "profile:game:delete", {
     guestToken: "white-guest-token",
     gameId: history.games[0].id,

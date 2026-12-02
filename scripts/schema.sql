@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS completed_games (
   mode TEXT NOT NULL CHECK (mode IN ('classic', 'chess18')),
   white_user_id UUID NOT NULL REFERENCES guest_profiles(id),
   black_user_id UUID NOT NULL REFERENCES guest_profiles(id),
+  white_name TEXT NOT NULL DEFAULT 'NN',
+  black_name TEXT NOT NULL DEFAULT 'NN',
   result TEXT NOT NULL CHECK (result IN ('white', 'black', 'draw')),
   reason TEXT NOT NULL,
   starting_fen TEXT NOT NULL,
@@ -28,6 +30,9 @@ CREATE TABLE IF NOT EXISTS completed_games (
   started_at TIMESTAMPTZ NOT NULL,
   finished_at TIMESTAMPTZ NOT NULL
 );
+
+ALTER TABLE completed_games ADD COLUMN IF NOT EXISTS white_name TEXT NOT NULL DEFAULT 'NN';
+ALTER TABLE completed_games ADD COLUMN IF NOT EXISTS black_name TEXT NOT NULL DEFAULT 'NN';
 
 CREATE TABLE IF NOT EXISTS hidden_completed_games (
   profile_id UUID NOT NULL REFERENCES guest_profiles(id) ON DELETE CASCADE,

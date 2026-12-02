@@ -60,7 +60,10 @@ remove a game from their own history without removing it from their opponent's.
 Completed local games are saved in the current browser and appear in the same
 history list; they are not synced to PostgreSQL. Use **View** to replay a saved
 game on the main board. Click any move to jump to the position after it, or use
-the previous/next controls to step through the game.
+the previous/next controls to step through the game. Starting a local game asks
+for both player names; blank names use `NN`. The room creator enters both online
+player names; the joining player uses the name assigned to their seat. Blank
+names use `NN`. Names are shown with saved games.
 
 Stop the database with `docker compose down`; its named volume preserves data.
 Use `docker compose down -v` only when you intend to delete the database. If

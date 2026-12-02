@@ -350,6 +350,14 @@ h1 {
   color: #a1aaa2;
 }
 
+#white-player-caption,
+#black-player-caption {
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .game-panel {
   display: flex;
   flex-direction: column;
@@ -528,6 +536,11 @@ h1 {
   padding: 8px;
   border: 1px solid rgb(215 222 214 / 75%);
   font-size: 10px;
+}
+
+.profile-game > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .profile-game-result {
@@ -728,7 +741,8 @@ h1 {
   font-size: 9px;
 }
 
-.promotion-dialog {
+.promotion-dialog,
+.player-names-dialog {
   width: min(360px, calc(100% - 32px));
   padding: 28px;
   border: 1px solid var(--line);
@@ -738,9 +752,47 @@ h1 {
   box-shadow: 0 20px 70px rgb(13 30 23 / 25%);
 }
 
-.promotion-dialog::backdrop {
+.promotion-dialog::backdrop,
+.player-names-dialog::backdrop {
   background: rgb(17 35 28 / 55%);
   backdrop-filter: blur(2px);
+}
+
+.player-name-fields {
+  display: grid;
+  gap: 14px;
+}
+
+.player-name-field {
+  display: grid;
+  gap: 7px;
+}
+
+.player-name-input {
+  min-width: 0;
+  height: 43px;
+  padding-inline: 11px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  color: var(--ink);
+  background: #fffefa;
+  font: inherit;
+}
+
+.player-name-input:focus-visible {
+  outline: 3px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.player-names-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.player-names-actions .button-primary {
+  grid-column: auto;
 }
 
 .saved-game-navigation {
@@ -764,7 +816,8 @@ h1 {
   background: rgb(212 174 83 / 28%);
 }
 
-.promotion-dialog h2 {
+.promotion-dialog h2,
+.player-names-dialog h2 {
   margin-bottom: 22px;
   font-family: var(--display);
   font-size: 25px;

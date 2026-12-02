@@ -128,6 +128,8 @@ export class GameDatabase {
            room_code,
            mode,
            CASE WHEN white_user_id = $1 THEN 'white' ELSE 'black' END AS color,
+           white_name,
+           black_name,
            result,
            reason,
            starting_fen,
@@ -155,6 +157,8 @@ export class GameDatabase {
         roomCode: row.room_code,
         mode: row.mode,
         color: row.color,
+        whiteName: row.white_name,
+        blackName: row.black_name,
         result: row.result,
         reason: row.reason,
         startingFen: row.starting_fen,
@@ -214,10 +218,10 @@ export class GameDatabase {
       if (completedGame) {
         await client.query(
           `INSERT INTO completed_games (
-             room_code, mode, white_user_id, black_user_id, result, reason,
+             room_code, mode, white_user_id, black_user_id, white_name, black_name, result, reason,
              starting_fen, final_fen, pgn, moves, created_at, started_at, finished_at
            ) VALUES (
-             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13
+             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15
            )
            ON CONFLICT (room_code) DO NOTHING`,
           [
@@ -225,6 +229,8 @@ export class GameDatabase {
             completedGame.mode,
             completedGame.whiteUserId,
             completedGame.blackUserId,
+            completedGame.whiteName ?? "NN",
+            completedGame.blackName ?? "NN",
             completedGame.result,
             completedGame.reason,
             completedGame.startingFen,

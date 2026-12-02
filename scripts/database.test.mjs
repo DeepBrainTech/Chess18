@@ -88,6 +88,44 @@ test("players cannot hide games outside their own history", async () => {
   assert.equal(calls.some(({ sql }) => sql.includes("INSERT INTO hidden_completed_games")), false);
 });
 
+test("saved online history returns both player names", async () => {
+  const gameRow = {
+    id: "00000000-0000-4000-8000-000000000003",
+    room_code: "AB234567",
+    mode: "classic",
+    color: "white",
+    white_name: "Ada",
+    black_name: "Turing",
+    result: "white",
+    reason: "checkmate",
+    starting_fen: "start",
+    final_fen: "finish",
+    pgn: "1. e4 e5",
+    moves: [],
+    finished_at: new Date("2026-01-01T00:00:00Z"),
+  };
+  const database = new GameDatabase("postgresql://unused", {
+    pool: {
+      async query(sql) {
+        if (sql.includes("SELECT id FROM guest_profiles")) {
+          return { rowCount: 1, rows: [{ id: "00000000-0000-4000-8000-000000000001" }] };
+        }
+        if (sql.includes("COUNT(*)::INTEGER")) {
+          return { rowCount: 1, rows: [{ games: 1, wins: 1, draws: 0, losses: 0 }] };
+        }
+        if (sql.includes("SELECT\n           id,")) return { rowCount: 1, rows: [gameRow] };
+        throw new Error(`Unexpected SQL: ${sql}`);
+      },
+      async end() {},
+    },
+  });
+
+  const profile = await database.getProfile("a".repeat(43));
+
+  assert.equal(profile.games[0].whiteName, "Ada");
+  assert.equal(profile.games[0].blackName, "Turing");
+});
+
 test("room snapshots and completed-game history are written in one PostgreSQL transaction", async () => {
   const calls = [];
   const client = {
@@ -117,6 +155,8 @@ test("room snapshots and completed-game history are written in one PostgreSQL tr
     mode: "classic",
     whiteUserId: "00000000-0000-4000-8000-000000000001",
     blackUserId: "00000000-0000-4000-8000-000000000002",
+    whiteName: "Ada",
+    blackName: "Turing",
     result: "white",
     reason: "checkmate",
     startingFen: "start",
@@ -139,7 +179,9 @@ test("room snapshots and completed-game history are written in one PostgreSQL tr
   assert.equal(calls[1].values[0], snapshot.code);
   assert.deepEqual(JSON.parse(calls[1].values[2]), snapshot);
   assert.equal(calls[2].values[0], completedGame.roomCode);
-  assert.deepEqual(JSON.parse(calls[2].values[9]), completedGame.moves);
+  assert.equal(calls[2].values[4], "Ada");
+  assert.equal(calls[2].values[5], "Turing");
+  assert.deepEqual(JSON.parse(calls[2].values[11]), completedGame.moves);
 });
 
 test("failed game archival rolls back the active-room update", async () => {
@@ -192,6 +234,8 @@ test("the schema defines durable profiles, active rooms, and completed game hist
   assert.match(schema, /CREATE TABLE IF NOT EXISTS guest_profiles/);
   assert.match(schema, /CREATE TABLE IF NOT EXISTS online_rooms/);
   assert.match(schema, /CREATE TABLE IF NOT EXISTS completed_games/);
+  assert.match(schema, /white_name TEXT NOT NULL DEFAULT 'NN'/);
+  assert.match(schema, /black_name TEXT NOT NULL DEFAULT 'NN'/);
   assert.match(schema, /CREATE TABLE IF NOT EXISTS hidden_completed_games/);
   assert.match(schema, /REFERENCES guest_profiles\(id\)/);
 });

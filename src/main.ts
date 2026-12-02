@@ -3,6 +3,10 @@ import { Chess, type Color, type Move, type PieceSymbol, type Square } from "che
 type PromotionChoice = "q" | "r" | "b" | "n";
 type PlayerColor = "white" | "black";
 type OnlineStatus = "waiting" | "playing" | "finished";
+type PlayerNames = Record<PlayerColor, string>;
+
+const defaultPlayerName = "NN";
+const playerNameMaxLength = 32;
 
 interface OnlineMove {
   from: Square;
@@ -19,7 +23,7 @@ interface OnlineRoomState {
   fen: string;
   turn: Color;
   moves: OnlineMove[];
-  players: Record<PlayerColor, { occupied: boolean; connected: boolean }>;
+  players: Record<PlayerColor, { occupied: boolean; connected: boolean; name: string }>;
   result: { winner: PlayerColor | null; reason: string } | null;
   drawOffer: PlayerColor | null;
 }
@@ -55,6 +59,8 @@ interface ProfileGame {
   roomCode: string;
   mode: "classic" | "chess18";
   color: PlayerColor;
+  whiteName: string;
+  blackName: string;
   result: PlayerColor | "draw";
   reason: string;
   startingFen: string;
@@ -67,6 +73,8 @@ interface ProfileGame {
 interface LocalGameRecord {
   id: string;
   mode: "classic" | "chess18";
+  whiteName: string;
+  blackName: string;
   result: PlayerColor | "draw";
   reason: string;
   startingFen: string;
@@ -76,7 +84,9 @@ interface LocalGameRecord {
   finishedAt: string;
 }
 
-interface LocalGameRecordData extends Omit<LocalGameRecord, "moves"> {
+interface LocalGameRecordData extends Omit<LocalGameRecord, "moves" | "whiteName" | "blackName"> {
+  whiteName?: string;
+  blackName?: string;
   moves?: SavedGameMove[];
 }
 
@@ -152,6 +162,7 @@ const moveCount = getElement<HTMLSpanElement>("move-count");
 const undoButton = getElement<HTMLButtonElement>("undo-button");
 const claimDrawButton = getElement<HTMLButtonElement>("claim-draw-button");
 const agreeDrawButton = getElement<HTMLButtonElement>("agree-draw-button");
+const resignButton = getElement<HTMLButtonElement>("resign-button");
 const newGameButton = getElement<HTMLButtonElement>("new-game-button");
 const createRoomButton = getElement<HTMLButtonElement>("create-room-button");
 const joinRoomForm = getElement<HTMLFormElement>("join-room-form");
@@ -173,6 +184,18 @@ const profileStatsElements: Record<keyof GuestStats, HTMLElement> = {
 };
 const promotionDialog = getElement<HTMLDialogElement>("promotion-dialog");
 const promotionButtons = promotionDialog.querySelectorAll<HTMLButtonElement>("[data-promotion]");
+const playerNamesDialog = getElement<HTMLDialogElement>("player-names-dialog");
+const playerNamesForm = getElement<HTMLFormElement>("player-names-form");
+const cancelPlayerNamesButton = getElement<HTMLButtonElement>("cancel-player-names");
+const playerNamesContext = getElement<HTMLParagraphElement>("player-names-context");
+const playerNamesTitle = getElement<HTMLHeadingElement>("player-names-title");
+const playerNamesSubmitButton = getElement<HTMLButtonElement>("player-names-submit");
+const whitePlayerNameLabel = getElement<HTMLSpanElement>("white-player-name-label");
+const whitePlayerNameInput = getElement<HTMLInputElement>("white-player-name");
+const blackPlayerNameField = getElement<HTMLLabelElement>("black-player-name-field");
+const blackPlayerNameInput = getElement<HTMLInputElement>("black-player-name");
+const whitePlayerCaption = getElement<HTMLElement>("white-player-caption");
+const blackPlayerCaption = getElement<HTMLElement>("black-player-caption");
 const savedGameNavigation = getElement<HTMLDivElement>("saved-game-navigation");
 const savedGamePosition = getElement<HTMLElement>("saved-game-position");
 const savedGamePreviousButton = getElement<HTMLButtonElement>("saved-game-previous");
@@ -194,6 +217,8 @@ let onlinePlayers: OnlineRoomState["players"] | null = null;
 let pendingOnlineMove = false;
 let onlineMessage = "";
 let onlineConnectionState: "connected" | "disconnected" = "disconnected";
+let playerNames: PlayerNames = { white: defaultPlayerName, black: defaultPlayerName };
+let resolvePlayerNamesDialog: ((names: PlayerNames | null) => void) | null = null;
 const onlineSocket = typeof window.io === "function" ? window.io() : null;
 const onlineSessionKey = "chess18-online-seat";
 const guestProfileKey = "chess18-guest-profile";
@@ -243,6 +268,27 @@ function readGuestToken(): string | null {
   }
 }
 
+function normalizePlayerName(value: unknown): string {
+  if (typeof value !== "string") return defaultPlayerName;
+  return Array.from(value.trim()).slice(0, playerNameMaxLength).join("") || defaultPlayerName;
+}
+
+function requestPlayerNames(mode: "local" | "online"): Promise<PlayerNames | null> {
+  playerNamesForm.reset();
+  playerNamesContext.textContent = mode === "local" ? "NEW GAME" : "ONLINE ROOM";
+  playerNamesTitle.textContent = "Name the players";
+  whitePlayerNameLabel.textContent = "White";
+  playerNamesSubmitButton.textContent = mode === "local" ? "Start game" : "Create room";
+  blackPlayerNameField.hidden = false;
+
+  const result = new Promise<PlayerNames | null>((resolve) => {
+    resolvePlayerNamesDialog = resolve;
+  });
+  playerNamesDialog.showModal();
+  whitePlayerNameInput.focus();
+  return result;
+}
+
 function isSavedGameMove(value: unknown): value is SavedGameMove {
   if (typeof value !== "object" || value === null) return false;
   const move = value as Record<string, unknown>;
@@ -267,6 +313,8 @@ function isLocalGameRecord(value: unknown): value is LocalGameRecordData {
   return typeof record.id === "string"
     && (record.mode === "classic" || record.mode === "chess18")
     && (record.result === "white" || record.result === "black" || record.result === "draw")
+    && (record.whiteName === undefined || typeof record.whiteName === "string")
+    && (record.blackName === undefined || typeof record.blackName === "string")
     && typeof record.reason === "string"
     && typeof record.startingFen === "string"
     && typeof record.finalFen === "string"
@@ -297,6 +345,8 @@ function loadLocalGames(): LocalGameRecord[] {
     }
     return records.map((record) => ({
       ...record,
+      whiteName: normalizePlayerName(record.whiteName),
+      blackName: normalizePlayerName(record.blackName),
       moves: record.moves ?? movesFromPgn(record.startingFen, record.pgn),
     }));
   } catch (error) {
@@ -407,6 +457,8 @@ function saveFinishedLocalGame(): void {
   localGames.unshift({
     id: localGameId,
     mode: startingFen === createStartingFen(classicPosition) ? "classic" : "chess18",
+    whiteName: playerNames.white,
+    blackName: playerNames.black,
     result: result.result,
     reason: result.reason,
     startingFen,
@@ -492,7 +544,7 @@ function resultMessage(): { label: string; message: string; color: Color | null 
   if (gameMode === "saved" && viewedGame) {
     const result = viewedGame.result === "draw"
       ? "Draw"
-      : `${sideName(viewedGame.result === "white" ? "w" : "b")} wins`;
+      : `${normalizePlayerName(viewedGame.result === "white" ? viewedGame.whiteName : viewedGame.blackName)} wins`;
     return {
       label: "SAVED GAME",
       message: viewedPly === viewedMoves.length
@@ -556,6 +608,8 @@ function renderStatus(): void {
   const status = resultMessage();
   turnLabel.textContent = status.label;
   gameMessage.textContent = status.message;
+  whitePlayerCaption.textContent = playerNames.white;
+  blackPlayerCaption.textContent = playerNames.black;
   turnIndicator.classList.toggle("turn-indicator-white", status.color === "w");
   turnIndicator.classList.toggle("turn-indicator-black", status.color === "b");
   turnIndicator.classList.toggle("turn-indicator-finished", status.color === null);
@@ -579,6 +633,8 @@ function renderStatus(): void {
   savedGameNextButton.disabled = viewedPly >= viewedMoves.length;
   savedGamePosition.textContent = `${viewedPly} / ${viewedMoves.length} plies`;
   claimDrawButton.disabled = isGameFinished() || !canClaimDraw() || (isOnline && !canActOnline);
+  resignButton.hidden = !isOnline || onlineRoomStatus !== "playing";
+  resignButton.disabled = isOnline && onlineConnectionState !== "connected";
   agreeDrawButton.disabled = isGameFinished()
     || (!isOnline && history.length === 0)
     || (isOnline && (
@@ -592,9 +648,7 @@ function renderStatus(): void {
   } else {
     agreeDrawButton.textContent = "Agree draw";
   }
-  newGameButton.textContent = isOnline
-    ? onlineRoomStatus === "waiting" ? "Cancel room and play locally" : "Resign and play locally"
-    : "＋ New game";
+  newGameButton.textContent = isOnline ? "Play locally" : "＋ New game";
   newGameButton.disabled = isOnline && onlineConnectionState !== "connected";
   moveCount.textContent = isSavedGame
     ? `${viewedPly}/${viewedMoves.length} plies`
@@ -667,17 +721,13 @@ function renderGuestProfile(): void {
     const row = document.createElement("li");
     row.className = "profile-game";
     const opponent = document.createElement("span");
-    if (gameRecord.source === "local") {
-      opponent.textContent = `Local game · ${gameRecord.mode === "classic" ? "Classic" : "Chess18"}`;
-    } else {
-      opponent.textContent = `vs ${gameRecord.color === "white" ? "Black" : "White"} · ${gameRecord.mode === "classic" ? "Classic" : "Chess18"}`;
-    }
+    opponent.textContent = `${normalizePlayerName(gameRecord.whiteName)} vs ${normalizePlayerName(gameRecord.blackName)} · ${gameRecord.mode === "classic" ? "Classic" : "Chess18"}`;
     const outcome = document.createElement("strong");
     outcome.className = "profile-game-result";
     outcome.textContent = gameRecord.result === "draw"
       ? "Draw"
       : gameRecord.source === "local"
-        ? `${sideName(gameRecord.result === "white" ? "w" : "b")} wins`
+        ? `${normalizePlayerName(gameRecord.result === "white" ? gameRecord.whiteName : gameRecord.blackName)} wins`
         : gameRecord.result === gameRecord.color
           ? "Win"
           : "Loss";
@@ -732,6 +782,10 @@ function openSavedGame(record: HistoryGame): void {
     viewedSan = san;
     viewedPly = moves.length;
     gameMode = "saved";
+    playerNames = {
+      white: normalizePlayerName(record.whiteName),
+      black: normalizePlayerName(record.blackName),
+    };
     startingFen = record.startingFen;
     game.load(startingFen);
     for (const move of moves) game.move(move);
@@ -955,6 +1009,10 @@ function applyOnlineRoomState(state: OnlineRoomState): void {
   onlineResult = state.result;
   onlineDrawOffer = state.drawOffer;
   onlinePlayers = state.players;
+  playerNames = {
+    white: normalizePlayerName(state.players.white.name),
+    black: normalizePlayerName(state.players.black.name),
+  };
   pendingOnlineMove = false;
   selectedSquare = null;
   legalMoves = [];
@@ -976,9 +1034,10 @@ function activateOnlineRoom(room: OnlineRoomState, color: PlayerColor, seatToken
   return true;
 }
 
-function resetToLocalGame(): void {
+function resetToLocalGame(names: PlayerNames = { white: defaultPlayerName, black: defaultPlayerName }): void {
   clearOnlineSession();
   gameMode = "local";
+  playerNames = { white: names.white, black: names.black };
   viewedGame = null;
   viewedMoves = [];
   viewedSan = [];
@@ -1093,6 +1152,26 @@ function openPromotionDialog(from: Square, to: Square, color: Color): void {
   promotionDialog.showModal();
 }
 
+playerNamesForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const names = {
+    white: normalizePlayerName(whitePlayerNameInput.value),
+    black: normalizePlayerName(blackPlayerNameInput.value),
+  };
+  const resolve = resolvePlayerNamesDialog;
+  resolvePlayerNamesDialog = null;
+  playerNamesDialog.close();
+  resolve?.(names);
+});
+
+playerNamesDialog.addEventListener("close", () => {
+  const resolve = resolvePlayerNamesDialog;
+  resolvePlayerNamesDialog = null;
+  resolve?.(null);
+});
+
+cancelPlayerNamesButton.addEventListener("click", () => playerNamesDialog.close());
+
 promotionButtons.forEach((button) => {
   button.addEventListener("click", () => {
     if (!pendingPromotion) return;
@@ -1160,17 +1239,22 @@ agreeDrawButton.addEventListener("click", () => {
 
 newGameButton.addEventListener("click", async () => {
   if (gameMode === "saved") {
-    resetToLocalGame();
+    const names = await requestPlayerNames("local");
+    if (names) resetToLocalGame(names);
     return;
   }
   if (gameMode === "online") {
     const prompt = onlineRoomStatus === "waiting"
       ? "Cancel this room and return to local play?"
-      : "Resign this online game and return to local play?";
+      : onlineRoomStatus === "playing"
+        ? "Leave this online game and return to local play? You will resign."
+        : "Return to local play?";
     if (!window.confirm(prompt) || !onlineRoomCode || !onlineSeatToken) return;
+    const names = await requestPlayerNames("local");
+    if (!names) return;
     try {
       await emitOnlineEvent("room:leave", { code: onlineRoomCode, seatToken: onlineSeatToken });
-      resetToLocalGame();
+      resetToLocalGame(names);
     } catch (error) {
       onlineMessage = error instanceof Error ? error.message : "Could not leave the online room.";
       render();
@@ -1178,7 +1262,20 @@ newGameButton.addEventListener("click", async () => {
     return;
   }
   if (game.history().length > 0 && !window.confirm("Start a new game? The current game will be lost.")) return;
-  resetToLocalGame();
+  const names = await requestPlayerNames("local");
+  if (names) resetToLocalGame(names);
+});
+
+resignButton.addEventListener("click", async () => {
+  if (gameMode !== "online" || onlineRoomStatus !== "playing" || !onlineRoomCode || !onlineSeatToken) return;
+  if (!window.confirm("Resign this online game?")) return;
+  try {
+    await emitOnlineEvent("room:leave", { code: onlineRoomCode, seatToken: onlineSeatToken });
+    render();
+  } catch (error) {
+    onlineMessage = error instanceof Error ? error.message : "Could not resign from the online game.";
+    render();
+  }
 });
 
 createRoomButton.addEventListener("click", async () => {
@@ -1188,11 +1285,18 @@ createRoomButton.addEventListener("click", async () => {
     return;
   }
   createRoomButton.disabled = true;
+  const names = await requestPlayerNames("online");
+  if (!names) {
+    render();
+    return;
+  }
   try {
     const response = await emitOnlineEvent("room:create", {
       startingFen: createStartingFen(selectStartingPosition()),
       colorPreference: "random",
       guestToken,
+      whiteName: names.white,
+      blackName: names.black,
     });
     if (!response.room || !response.color || !response.seatToken) {
       throw new Error("The server returned an incomplete room response.");

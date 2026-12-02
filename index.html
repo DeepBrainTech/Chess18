@@ -62,9 +62,9 @@
             <div id="board" class="board" role="grid" aria-label="Chess board"></div>
           </div>
           <div class="board-caption">
-            <span><span class="caption-marker marker-light"></span> WHITE</span>
+            <span><span class="caption-marker marker-light"></span><span id="white-player-caption">NN</span></span>
             <span class="caption-center">LOCAL GAME</span>
-            <span>BLACK <span class="caption-marker marker-dark"></span></span>
+            <span><span id="black-player-caption">NN</span><span class="caption-marker marker-dark"></span></span>
           </div>
         </section>
 
@@ -134,6 +134,9 @@
             <button id="agree-draw-button" class="button button-secondary" type="button" disabled>
               Agree draw
             </button>
+            <button id="resign-button" class="button button-secondary" type="button" hidden>
+              Resign
+            </button>
             <button id="new-game-button" class="button button-primary" type="button">
               <span aria-hidden="true">＋</span> New game
             </button>
@@ -159,6 +162,27 @@
           <button type="button" data-promotion="n" aria-label="Promote to knight"></button>
         </div>
         <button id="cancel-promotion" class="text-button" type="submit">Cancel move</button>
+      </form>
+    </dialog>
+
+    <dialog id="player-names-dialog" class="player-names-dialog" aria-labelledby="player-names-title">
+      <form id="player-names-form">
+        <p id="player-names-context" class="eyebrow">NEW GAME</p>
+        <h2 id="player-names-title">Name the players</h2>
+        <div class="player-name-fields">
+          <label class="player-name-field" for="white-player-name">
+            <span id="white-player-name-label" class="setup-label">White</span>
+            <input id="white-player-name" class="player-name-input" type="text" maxlength="32" autocomplete="off" placeholder="NN" />
+          </label>
+          <label id="black-player-name-field" class="player-name-field" for="black-player-name">
+            <span class="setup-label">Black</span>
+            <input id="black-player-name" class="player-name-input" type="text" maxlength="32" autocomplete="off" placeholder="NN" />
+          </label>
+        </div>
+        <div class="player-names-actions">
+          <button id="cancel-player-names" class="button button-secondary" type="button">Cancel</button>
+          <button id="player-names-submit" class="button button-primary" type="submit">Start game</button>
+        </div>
       </form>
     </dialog>
 

@@ -5,6 +5,7 @@ import { Chess } from "chess.js";
 
 const codeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const roomCodeLength = 8;
+const playerNameMaxLength = 32;
 const allowedStartingPositions = [
   "RBBNKNQR", "RBBNKQNR", "RBBQKNNR", "RBNNKQBR", "RBNQKNBR",
   "RBQNKNBR", "RNBBKNQR", "RNBBKQNR", "RNBNKBQR", "RNNBKQBR",
@@ -24,6 +25,11 @@ function createToken() {
   return randomBytes(32).toString("base64url");
 }
 
+function normalizePlayerName(value) {
+  if (typeof value !== "string") return "NN";
+  return Array.from(value.trim()).slice(0, playerNameMaxLength).join("") || "NN";
+}
+
 function createRoomCode(existingRooms) {
   let code;
   do {
@@ -39,11 +45,13 @@ function serializeRoom(room) {
     status: room.status,
     startingFen: room.startingFen,
     moves: room.game.history({ verbose: true }).map(({ from, to, promotion }) => ({ from, to, promotion })),
+    names: room.names,
     players: Object.fromEntries(["white", "black"]
       .filter((color) => room.players[color])
       .map((color) => [color, {
         tokenHash: room.players[color].tokenHash,
         userId: room.players[color].userId ?? null,
+        name: room.players[color].name ?? "NN",
       }])),
     result: room.result,
     drawOffer: room.drawOffer,
@@ -72,12 +80,17 @@ function restoreRoom(data) {
   }
 
   const players = { white: null, black: null };
+  const names = {
+    white: normalizePlayerName(data.names?.white ?? data.players.white?.name),
+    black: normalizePlayerName(data.names?.black ?? data.players.black?.name),
+  };
   for (const color of ["white", "black"]) {
     const player = data.players[color];
     if (player && typeof player.tokenHash === "string" && /^[a-f0-9]{64}$/.test(player.tokenHash)) {
       players[color] = {
         tokenHash: player.tokenHash,
         userId: typeof player.userId === "string" ? player.userId : null,
+        name: names[color],
         socketId: null,
         connected: false,
       };
@@ -90,6 +103,7 @@ function restoreRoom(data) {
     status: data.status,
     startingFen: data.startingFen,
     game,
+    names,
     players,
     result: data.result ?? null,
     drawOffer: data.drawOffer ?? null,
@@ -132,8 +146,16 @@ function publicRoom(room) {
     moves: room.game.history({ verbose: true }).map(({ from, to, promotion, san, color }) =>
       ({ from, to, promotion, san, color })),
     players: {
-      white: { occupied: Boolean(room.players.white), connected: Boolean(room.players.white?.connected) },
-      black: { occupied: Boolean(room.players.black), connected: Boolean(room.players.black?.connected) },
+      white: {
+        occupied: Boolean(room.players.white),
+        connected: Boolean(room.players.white?.connected),
+        name: room.names.white,
+      },
+      black: {
+        occupied: Boolean(room.players.black),
+        connected: Boolean(room.players.black?.connected),
+        name: room.names.black,
+      },
     },
     result: room.result,
     drawOffer: room.drawOffer,
@@ -227,6 +249,8 @@ export async function attachOnlineRooms(io, dataDirectory, database = null) {
         : "chess18",
       whiteUserId: room.players.white.userId,
       blackUserId: room.players.black.userId,
+      whiteName: room.names.white,
+      blackName: room.names.black,
       result: room.result.winner ?? "draw",
       reason: room.result.reason,
       startingFen: room.startingFen,
@@ -349,6 +373,10 @@ export async function attachOnlineRooms(io, dataDirectory, database = null) {
         status: "waiting",
         startingFen: payload.startingFen,
         game: new Chess(payload.startingFen),
+        names: {
+          white: normalizePlayerName(payload.whiteName),
+          black: normalizePlayerName(payload.blackName),
+        },
         players: { white: null, black: null },
         result: null,
         drawOffer: null,
@@ -359,6 +387,7 @@ export async function attachOnlineRooms(io, dataDirectory, database = null) {
       room.players[color] = {
         tokenHash: hashToken(token),
         userId,
+        name: room.names[color],
         socketId: socket.id,
         connected: true,
       };
@@ -395,6 +424,7 @@ export async function attachOnlineRooms(io, dataDirectory, database = null) {
       room.players[color] = {
         tokenHash: hashToken(token),
         userId,
+        name: room.names[color],
         socketId: socket.id,
         connected: true,
       };
