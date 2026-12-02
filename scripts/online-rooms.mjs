@@ -312,6 +312,19 @@ export async function attachOnlineRooms(io, dataDirectory, database = null) {
       acknowledge({ ok: true, persistence: "postgres", stats: profile.stats, games: profile.games });
     });
 
+    onRequest("profile:game:delete", async (payload, acknowledge) => {
+      if (!database) {
+        acknowledge({ ok: false, error: "Saved game history is unavailable." });
+        return;
+      }
+      const profile = await database.deleteProfileGame(payload.guestToken, payload.gameId);
+      if (!profile) {
+        acknowledge({ ok: false, error: "That game could not be found in your history." });
+        return;
+      }
+      acknowledge({ ok: true, persistence: "postgres", profile });
+    });
+
     onRequest("room:create", async (payload, acknowledge) => {
       if (!allowedStartingFens.has(payload.startingFen)) {
         acknowledge({ ok: false, error: "Choose a listed starting position." });

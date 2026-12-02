@@ -542,6 +542,24 @@ h1 {
   font-size: 9px;
 }
 
+.profile-game-actions {
+  display: flex;
+  justify-self: end;
+  align-items: center;
+  gap: 10px;
+}
+
+.profile-game-view,
+.profile-game-delete {
+  margin: 0;
+  padding: 2px 0;
+  font-size: 9px;
+}
+
+.profile-game-delete {
+  color: var(--coral);
+}
+
 .moves-section {
   min-height: 215px;
   padding-block: 20px 16px;
@@ -601,6 +619,28 @@ h1 {
 
 .move-black {
   color: #53645b;
+}
+
+.move-list button {
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.move-list button.move-black {
+  color: #53645b;
+}
+
+.move-list button:hover {
+  background: rgb(212 174 83 / 18%);
+}
+
+.move-list button:focus-visible {
+  outline: 2px solid var(--green-deep);
+  outline-offset: 1px;
 }
 
 .move-empty {
@@ -701,6 +741,27 @@ h1 {
 .promotion-dialog::backdrop {
   background: rgb(17 35 28 / 55%);
   backdrop-filter: blur(2px);
+}
+
+.saved-game-navigation {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.saved-game-navigation[hidden] {
+  display: none;
+}
+
+.saved-game-navigation .move-count {
+  text-align: center;
+}
+
+.saved-game-move-current {
+  color: var(--green-deep);
+  background: rgb(212 174 83 / 28%);
 }
 
 .promotion-dialog h2 {

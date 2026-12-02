@@ -32,6 +32,62 @@ test("guest profiles receive opaque tokens while only token hashes are stored", 
   assert.match(insert.values[0], /^[a-f0-9]{64}$/);
 });
 
+test("players can hide an owned game from their own history", async () => {
+  const calls = [];
+  const gameId = "00000000-0000-4000-8000-000000000003";
+  const pool = {
+    async query(sql, values = []) {
+      calls.push({ sql, values });
+      if (sql.includes("SELECT id FROM guest_profiles")) {
+        return { rowCount: 1, rows: [{ id: "00000000-0000-4000-8000-000000000001" }] };
+      }
+      if (sql.includes("SELECT EXISTS")) return { rows: [{ owns_game: true }] };
+      if (sql.includes("INSERT INTO hidden_completed_games")) return { rowCount: 1, rows: [] };
+      if (sql.includes("COUNT(*)::INTEGER")) {
+        return { rowCount: 1, rows: [{ games: 0, wins: 0, draws: 0, losses: 0 }] };
+      }
+      if (sql.includes("SELECT\n           id,")) return { rowCount: 0, rows: [] };
+      throw new Error(`Unexpected SQL: ${sql}`);
+    },
+    async end() {},
+  };
+  const database = new GameDatabase("postgresql://unused", { pool });
+
+  const profile = await database.deleteProfileGame("a".repeat(43), gameId);
+
+  assert.deepEqual(profile.stats, { games: 0, wins: 0, draws: 0, losses: 0 });
+  assert.deepEqual(profile.games, []);
+  const ownership = calls.find(({ sql }) => sql.includes("SELECT EXISTS"));
+  assert.deepEqual(ownership.values, ["00000000-0000-4000-8000-000000000001", gameId]);
+  const hide = calls.find(({ sql }) => sql.includes("INSERT INTO hidden_completed_games"));
+  assert.deepEqual(hide.values, ["00000000-0000-4000-8000-000000000001", gameId]);
+  assert.match(calls.find(({ sql }) => sql.includes("COUNT(*)::INTEGER")).sql, /hidden_completed_games/);
+});
+
+test("players cannot hide games outside their own history", async () => {
+  const calls = [];
+  const pool = {
+    async query(sql, values = []) {
+      calls.push({ sql, values });
+      if (sql.includes("SELECT id FROM guest_profiles")) {
+        return { rowCount: 1, rows: [{ id: "00000000-0000-4000-8000-000000000001" }] };
+      }
+      if (sql.includes("SELECT EXISTS")) return { rows: [{ owns_game: false }] };
+      throw new Error(`Unexpected SQL: ${sql}`);
+    },
+    async end() {},
+  };
+  const database = new GameDatabase("postgresql://unused", { pool });
+
+  const profile = await database.deleteProfileGame(
+    "a".repeat(43),
+    "00000000-0000-4000-8000-000000000003",
+  );
+
+  assert.equal(profile, null);
+  assert.equal(calls.some(({ sql }) => sql.includes("INSERT INTO hidden_completed_games")), false);
+});
+
 test("room snapshots and completed-game history are written in one PostgreSQL transaction", async () => {
   const calls = [];
   const client = {
@@ -136,5 +192,6 @@ test("the schema defines durable profiles, active rooms, and completed game hist
   assert.match(schema, /CREATE TABLE IF NOT EXISTS guest_profiles/);
   assert.match(schema, /CREATE TABLE IF NOT EXISTS online_rooms/);
   assert.match(schema, /CREATE TABLE IF NOT EXISTS completed_games/);
+  assert.match(schema, /CREATE TABLE IF NOT EXISTS hidden_completed_games/);
   assert.match(schema, /REFERENCES guest_profiles\(id\)/);
 });

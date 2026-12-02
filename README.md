@@ -55,6 +55,12 @@ Compose service uses PostgreSQL 16, binds only to localhost port 5433, and
 keeps its data in a named volume. The server loads `.env`, creates or updates
 its schema on startup, and uses PostgreSQL for guest profiles, completed
 online-game history and progress, and active room snapshots.
+Completed online games appear in each player's guest history. A player can
+remove a game from their own history without removing it from their opponent's.
+Completed local games are saved in the current browser and appear in the same
+history list; they are not synced to PostgreSQL. Use **View** to replay a saved
+game on the main board. Click any move to jump to the position after it, or use
+the previous/next controls to step through the game.
 
 Stop the database with `docker compose down`; its named volume preserves data.
 Use `docker compose down -v` only when you intend to delete the database. If

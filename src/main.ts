@@ -37,6 +37,12 @@ interface OnlineAck {
   error?: string;
 }
 
+interface SavedGameMove {
+  from: Square;
+  to: Square;
+  promotion?: PromotionChoice;
+}
+
 interface GuestStats {
   games: number;
   wins: number;
@@ -51,8 +57,32 @@ interface ProfileGame {
   color: PlayerColor;
   result: PlayerColor | "draw";
   reason: string;
+  startingFen: string;
+  finalFen: string;
+  pgn: string;
+  moves: SavedGameMove[];
   finishedAt: string;
 }
+
+interface LocalGameRecord {
+  id: string;
+  mode: "classic" | "chess18";
+  result: PlayerColor | "draw";
+  reason: string;
+  startingFen: string;
+  finalFen: string;
+  pgn: string;
+  moves: SavedGameMove[];
+  finishedAt: string;
+}
+
+interface LocalGameRecordData extends Omit<LocalGameRecord, "moves"> {
+  moves?: SavedGameMove[];
+}
+
+type HistoryGame =
+  | ({ source: "online" } & ProfileGame)
+  | ({ source: "local" } & LocalGameRecord);
 
 interface GuestProfile {
   guestToken: string;
@@ -143,13 +173,17 @@ const profileStatsElements: Record<keyof GuestStats, HTMLElement> = {
 };
 const promotionDialog = getElement<HTMLDialogElement>("promotion-dialog");
 const promotionButtons = promotionDialog.querySelectorAll<HTMLButtonElement>("[data-promotion]");
+const savedGameNavigation = getElement<HTMLDivElement>("saved-game-navigation");
+const savedGamePosition = getElement<HTMLElement>("saved-game-position");
+const savedGamePreviousButton = getElement<HTMLButtonElement>("saved-game-previous");
+const savedGameNextButton = getElement<HTMLButtonElement>("saved-game-next");
 
 let selectedSquare: Square | null = null;
 let legalMoves: Move[] = [];
 let pendingPromotion: { from: Square; to: Square } | null = null;
 let agreedDraw = false;
 let claimedDraw: string | null = null;
-let gameMode: "local" | "online" = "local";
+let gameMode: "local" | "online" | "saved" = "local";
 let onlineRoomCode: string | null = null;
 let onlineSeatToken: string | null = null;
 let onlineColor: Color | null = null;
@@ -163,11 +197,21 @@ let onlineConnectionState: "connected" | "disconnected" = "disconnected";
 const onlineSocket = typeof window.io === "function" ? window.io() : null;
 const onlineSessionKey = "chess18-online-seat";
 const guestProfileKey = "chess18-guest-profile";
+const localGameHistoryKey = "chess18-local-game-history";
 let profileReady = false;
 let profilePersistence: "postgres" | "file" | null = null;
 let guestToken = readGuestToken();
 let guestStats: GuestStats = { games: 0, wins: 0, draws: 0, losses: 0 };
 let guestGames: ProfileGame[] = [];
+let localHistoryMessage: string | null = null;
+let localHistoryLoadFailed = false;
+let localGames = loadLocalGames();
+let localGameId = createLocalGameId();
+let localGameSaved = false;
+let viewedGame: HistoryGame | null = null;
+let viewedMoves: SavedGameMove[] = [];
+let viewedSan: string[] = [];
+let viewedPly = 0;
 
 interface SavedOnlineSession {
   code: string;
@@ -197,6 +241,87 @@ function readGuestToken(): string | null {
   } catch {
     return null;
   }
+}
+
+function isSavedGameMove(value: unknown): value is SavedGameMove {
+  if (typeof value !== "object" || value === null) return false;
+  const move = value as Record<string, unknown>;
+  return typeof move.from === "string"
+    && /^[a-h][1-8]$/.test(move.from)
+    && typeof move.to === "string"
+    && /^[a-h][1-8]$/.test(move.to)
+    && (move.promotion === undefined || ["q", "r", "b", "n"].includes(String(move.promotion)));
+}
+
+function toSavedGameMove(move: Move): SavedGameMove {
+  const savedMove: SavedGameMove = { from: move.from, to: move.to };
+  if (move.promotion === "q" || move.promotion === "r" || move.promotion === "b" || move.promotion === "n") {
+    savedMove.promotion = move.promotion;
+  }
+  return savedMove;
+}
+
+function isLocalGameRecord(value: unknown): value is LocalGameRecordData {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.id === "string"
+    && (record.mode === "classic" || record.mode === "chess18")
+    && (record.result === "white" || record.result === "black" || record.result === "draw")
+    && typeof record.reason === "string"
+    && typeof record.startingFen === "string"
+    && typeof record.finalFen === "string"
+    && typeof record.pgn === "string"
+    && typeof record.finishedAt === "string"
+    && Number.isFinite(Date.parse(record.finishedAt))
+    && (record.moves === undefined
+      || (Array.isArray(record.moves) && record.moves.every(isSavedGameMove)));
+}
+
+function movesFromPgn(startingFen: string, pgn: string): SavedGameMove[] {
+  const moveText = pgn.replace(/^\s*\[[^\]]+\]\s*$/gm, "").trim();
+  const replay = new Chess(startingFen);
+  replay.loadPgn(`[SetUp "1"]\n[FEN "${startingFen}"]\n\n${moveText}`);
+  return replay.history({ verbose: true }).map(toSavedGameMove);
+}
+
+function loadLocalGames(): LocalGameRecord[] {
+  try {
+    const saved = localStorage.getItem(localGameHistoryKey);
+    if (!saved) return [];
+    const parsed: unknown = JSON.parse(saved);
+    if (!Array.isArray(parsed)) throw new Error("Local game history must be a list.");
+    const records = parsed.filter(isLocalGameRecord);
+    if (records.length !== parsed.length) {
+      localHistoryMessage = "Some local game history entries could not be loaded.";
+      console.warn("[history] Invalid local game history entries were ignored.");
+    }
+    return records.map((record) => ({
+      ...record,
+      moves: record.moves ?? movesFromPgn(record.startingFen, record.pgn),
+    }));
+  } catch (error) {
+    localHistoryLoadFailed = true;
+    localHistoryMessage = "Local game history could not be loaded from this browser.";
+    console.error("[history] Could not load local game history", error);
+    return [];
+  }
+}
+
+function saveLocalGames(): boolean {
+  if (localHistoryLoadFailed) return false;
+  try {
+    localStorage.setItem(localGameHistoryKey, JSON.stringify(localGames));
+    localHistoryMessage = null;
+    return true;
+  } catch (error) {
+    localHistoryMessage = "Local game history could not be saved in this browser.";
+    console.error("[history] Could not save local game history", error);
+    return false;
+  }
+}
+
+function createLocalGameId(): string {
+  return window.crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 function getElement<T extends HTMLElement>(id: string): T {
@@ -245,6 +370,7 @@ function halfMoveClock(): number {
 }
 
 function isGameFinished(): boolean {
+  if (gameMode === "saved") return true;
   if (gameMode === "online") return onlineRoomStatus === "finished";
   return game.isCheckmate()
     || game.isStalemate()
@@ -253,6 +379,44 @@ function isGameFinished(): boolean {
     || halfMoveClock() >= 150
     || agreedDraw
     || claimedDraw !== null;
+}
+
+function getLocalGameResult(): { result: PlayerColor | "draw"; reason: string } | null {
+  if (!isGameFinished() || gameMode !== "local") return null;
+  if (agreedDraw) return { result: "draw", reason: "draw by agreement" };
+  if (claimedDraw) return { result: "draw", reason: claimedDraw };
+  if (game.isCheckmate()) {
+    return { result: game.turn() === "w" ? "black" : "white", reason: "checkmate" };
+  }
+  if (game.isStalemate()) return { result: "draw", reason: "stalemate" };
+  if (game.isInsufficientMaterial()) return { result: "draw", reason: "insufficient material" };
+  if (currentPositionOccurrences() >= 5) return { result: "draw", reason: "fivefold repetition" };
+  if (halfMoveClock() >= 150) return { result: "draw", reason: "75-move rule" };
+  return null;
+}
+
+function saveFinishedLocalGame(): void {
+  if (gameMode !== "local") return;
+  if (localGameSaved) {
+    if (localHistoryMessage) saveLocalGames();
+    return;
+  }
+  const result = getLocalGameResult();
+  if (!result) return;
+
+  localGames.unshift({
+    id: localGameId,
+    mode: startingFen === createStartingFen(classicPosition) ? "classic" : "chess18",
+    result: result.result,
+    reason: result.reason,
+    startingFen,
+    finalFen: game.fen(),
+    pgn: game.pgn({ maxWidth: 0 }),
+    moves: game.history({ verbose: true }).map(toSavedGameMove),
+    finishedAt: new Date().toISOString(),
+  });
+  localGameSaved = true;
+  saveLocalGames();
 }
 
 function squareFor(row: number, column: number): Square {
@@ -285,7 +449,7 @@ function renderBoard(): void {
       && onlineColor === game.turn()
       && onlineConnectionState === "connected"
       && !pendingOnlineMove);
-  const flipped = gameMode === "online" ? onlineColor === "b" : game.turn() === "b";
+  const flipped = gameMode === "online" ? onlineColor === "b" : gameMode === "local" && game.turn() === "b";
   boardElement.replaceChildren();
 
   for (let row = 0; row < 8; row += 1) {
@@ -325,6 +489,20 @@ function renderBoard(): void {
 }
 
 function resultMessage(): { label: string; message: string; color: Color | null } {
+  if (gameMode === "saved" && viewedGame) {
+    const result = viewedGame.result === "draw"
+      ? "Draw"
+      : `${sideName(viewedGame.result === "white" ? "w" : "b")} wins`;
+    return {
+      label: "SAVED GAME",
+      message: viewedPly === viewedMoves.length
+        ? `${result} by ${viewedGame.reason}.`
+        : viewedPly === 0
+          ? "Reviewing the starting position."
+          : `Move ${viewedPly} of ${viewedMoves.length} · ${sideName(game.turn())} to move.`,
+      color: null,
+    };
+  }
   if (gameMode === "online") {
     if (onlineRoomStatus === "waiting") {
       return { label: "WAITING FOR PLAYER", message: "Share your room code to start the game.", color: null };
@@ -384,6 +562,7 @@ function renderStatus(): void {
 
   const history = game.history({ verbose: true });
   const isOnline = gameMode === "online";
+  const isSavedGame = gameMode === "saved";
   const canActOnline = onlineRoomStatus === "playing"
     && onlineConnectionState === "connected"
     && onlineColor === game.turn();
@@ -392,7 +571,13 @@ function renderStatus(): void {
     && onlineRoomStatus === "playing"
     && onlineDrawOffer !== null
     && onlineDrawOffer !== ownColor;
-  undoButton.disabled = isOnline || history.length === 0 || agreedDraw || claimedDraw !== null;
+  undoButton.disabled = isOnline || isSavedGame || history.length === 0 || agreedDraw || claimedDraw !== null;
+  claimDrawButton.hidden = isSavedGame;
+  agreeDrawButton.hidden = isSavedGame;
+  savedGameNavigation.hidden = !isSavedGame;
+  savedGamePreviousButton.disabled = viewedPly === 0;
+  savedGameNextButton.disabled = viewedPly >= viewedMoves.length;
+  savedGamePosition.textContent = `${viewedPly} / ${viewedMoves.length} plies`;
   claimDrawButton.disabled = isGameFinished() || !canClaimDraw() || (isOnline && !canActOnline);
   agreeDrawButton.disabled = isGameFinished()
     || (!isOnline && history.length === 0)
@@ -411,7 +596,9 @@ function renderStatus(): void {
     ? onlineRoomStatus === "waiting" ? "Cancel room and play locally" : "Resign and play locally"
     : "＋ New game";
   newGameButton.disabled = isOnline && onlineConnectionState !== "connected";
-  moveCount.textContent = `${history.length} ${history.length === 1 ? "ply" : "plies"}`;
+  moveCount.textContent = isSavedGame
+    ? `${viewedPly}/${viewedMoves.length} plies`
+    : `${history.length} ${history.length === 1 ? "ply" : "plies"}`;
   renderOnlineControls();
 }
 
@@ -447,6 +634,13 @@ function renderGuestProfile(): void {
   for (const [stat, element] of Object.entries(profileStatsElements) as [keyof GuestStats, HTMLElement][]) {
     element.textContent = String(guestStats[stat]);
   }
+  const persistenceMessage = !onlineSocket?.connected
+    ? "Online games unavailable. Local games are saved in this browser."
+    : !profileReady
+      ? "Connecting to your guest profile. Local games are saved in this browser."
+      : profilePersistence === "postgres"
+        ? "Online games are saved to your guest profile. Local games are saved in this browser."
+        : "Online history needs PostgreSQL. Local games are saved in this browser.";
   profileStatus.textContent = !onlineSocket?.connected
     ? "OFFLINE"
     : !profileReady
@@ -454,64 +648,159 @@ function renderGuestProfile(): void {
       : profilePersistence === "postgres"
         ? "GUEST"
         : "LOCAL ONLY";
-  profileMessage.textContent = !onlineSocket?.connected
-    ? "Reconnect to load saved online game history."
-    : !profileReady
-      ? "Connecting to your guest profile."
-      : profilePersistence === "postgres"
-        ? "Online games are saved to this browser guest profile."
-        : "History is disabled until PostgreSQL is configured.";
+  profileMessage.textContent = localHistoryMessage ?? persistenceMessage;
 
   profileHistory.replaceChildren();
-  if (guestGames.length === 0) {
+  const historyGames: HistoryGame[] = [
+    ...guestGames.map((gameRecord) => ({ ...gameRecord, source: "online" as const })),
+    ...localGames.map((gameRecord) => ({ ...gameRecord, source: "local" as const })),
+  ].sort((first, second) => Date.parse(second.finishedAt) - Date.parse(first.finishedAt));
+  if (historyGames.length === 0) {
     const empty = document.createElement("li");
     empty.className = "move-empty";
-    empty.textContent = "No completed online games yet";
+    empty.textContent = "No completed games yet";
     profileHistory.append(empty);
     return;
   }
 
-  for (const gameRecord of guestGames) {
+  for (const gameRecord of historyGames) {
     const row = document.createElement("li");
     row.className = "profile-game";
     const opponent = document.createElement("span");
-    opponent.textContent = `vs ${gameRecord.color === "white" ? "Black" : "White"} · ${gameRecord.mode === "classic" ? "Classic" : "Chess18"}`;
+    if (gameRecord.source === "local") {
+      opponent.textContent = `Local game · ${gameRecord.mode === "classic" ? "Classic" : "Chess18"}`;
+    } else {
+      opponent.textContent = `vs ${gameRecord.color === "white" ? "Black" : "White"} · ${gameRecord.mode === "classic" ? "Classic" : "Chess18"}`;
+    }
     const outcome = document.createElement("strong");
     outcome.className = "profile-game-result";
     outcome.textContent = gameRecord.result === "draw"
       ? "Draw"
-      : gameRecord.result === gameRecord.color
-        ? "Win"
-        : "Loss";
+      : gameRecord.source === "local"
+        ? `${sideName(gameRecord.result === "white" ? "w" : "b")} wins`
+        : gameRecord.result === gameRecord.color
+          ? "Win"
+          : "Loss";
     const details = document.createElement("span");
     details.className = "profile-game-meta";
     const date = new Date(gameRecord.finishedAt);
-    details.textContent = `Room ${gameRecord.roomCode} · ${Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString()}`;
-    row.append(opponent, outcome, details);
+    const formattedDate = Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString();
+    details.textContent = gameRecord.source === "local"
+      ? `Local · ${gameRecord.reason} · ${formattedDate}`
+      : `Room ${gameRecord.roomCode} · ${formattedDate}`;
+    const actions = document.createElement("div");
+    actions.className = "profile-game-actions";
+    const viewButton = document.createElement("button");
+    viewButton.className = "text-button profile-game-view";
+    viewButton.type = "button";
+    viewButton.textContent = "View";
+    viewButton.setAttribute(
+      "aria-label",
+      gameRecord.source === "local"
+        ? "View saved local game"
+        : `View saved game from room ${gameRecord.roomCode}`,
+    );
+    viewButton.disabled = gameMode === "online" && onlineRoomStatus !== "finished";
+    viewButton.addEventListener("click", () => openSavedGame(gameRecord));
+    const deleteButton = document.createElement("button");
+    deleteButton.className = "text-button profile-game-delete";
+    deleteButton.type = "button";
+    deleteButton.textContent = "Delete";
+    actions.append(viewButton, deleteButton);
+    if (gameRecord.source === "local") {
+      deleteButton.setAttribute("aria-label", "Delete local game from your history");
+      deleteButton.addEventListener("click", () => deleteLocalGame(gameRecord));
+    } else {
+      deleteButton.setAttribute("aria-label", `Delete game from room ${gameRecord.roomCode} from your history`);
+      deleteButton.addEventListener("click", () => {
+        void deleteProfileGame(gameRecord);
+      });
+    }
+    row.append(opponent, outcome, details, actions);
     profileHistory.append(row);
   }
 }
 
-function renderMoves(): void {
-  const history = game.history({ verbose: true });
-  moveList.replaceChildren();
+function openSavedGame(record: HistoryGame): void {
+  if (gameMode === "online" && onlineRoomStatus !== "finished") return;
+  try {
+    const replay = new Chess(record.startingFen);
+    const moves = record.moves ?? movesFromPgn(record.startingFen, record.pgn);
+    const san = moves.map((move) => replay.move(move).san);
+    viewedGame = record;
+    viewedMoves = moves;
+    viewedSan = san;
+    viewedPly = moves.length;
+    gameMode = "saved";
+    startingFen = record.startingFen;
+    game.load(startingFen);
+    for (const move of moves) game.move(move);
+    selectedSquare = null;
+    legalMoves = [];
+    agreedDraw = false;
+    claimedDraw = null;
+    renderSavedGame();
+  } catch (error) {
+    viewedGame = null;
+    profileMessage.textContent = error instanceof Error
+      ? `Could not open saved game: ${error.message}`
+      : "Could not open saved game.";
+  }
+}
 
-  for (let index = 0; index < history.length; index += 2) {
+function renderSavedGame(): void {
+  if (!viewedGame) return;
+  game.load(viewedGame.startingFen);
+  for (const move of viewedMoves.slice(0, viewedPly)) game.move(move);
+  render();
+}
+
+function renderMoves(): void {
+  moveList.replaceChildren();
+  const savedMoves = gameMode === "saved" ? viewedSan : null;
+  const history = game.history({ verbose: true });
+  const moveCount = savedMoves?.length ?? history.length;
+
+  const createMoveLabel = (color: "white" | "black", san: string, ply: number, hasMove: boolean): HTMLElement => {
+    const move = document.createElement(savedMoves && hasMove ? "button" : "span");
+    move.className = `move-${color}`;
+    move.textContent = san;
+    if (move instanceof HTMLButtonElement) {
+      move.type = "button";
+      move.setAttribute("aria-label", `View position after ${Math.ceil(ply / 2)}. ${san}`);
+      move.setAttribute("aria-pressed", String(viewedPly === ply));
+      move.addEventListener("click", () => {
+        viewedPly = ply;
+        renderSavedGame();
+      });
+    }
+    if (savedMoves && viewedPly === ply) move.classList.add("saved-game-move-current");
+    return move;
+  };
+
+  for (let index = 0; index < moveCount; index += 2) {
     const row = document.createElement("li");
     row.className = "move-row";
-    row.innerHTML = `<span class="move-number">${Math.floor(index / 2) + 1}.</span><span class="move-white">${history[index].san}</span><span class="move-black">${history[index + 1]?.san ?? ""}</span>`;
+    const number = document.createElement("span");
+    number.className = "move-number";
+    number.textContent = `${Math.floor(index / 2) + 1}.`;
+    const whiteSan = savedMoves ? savedMoves[index] : history[index].san;
+    const blackSan = savedMoves ? savedMoves[index + 1] ?? "" : history[index + 1]?.san ?? "";
+    const whiteMove = createMoveLabel("white", whiteSan, index + 1, true);
+    const blackMove = createMoveLabel("black", blackSan, index + 2, Boolean(blackSan));
+    row.append(number, whiteMove, blackMove);
     moveList.append(row);
   }
-
-  if (history.length === 0) {
+  if (moveCount === 0) {
     const empty = document.createElement("li");
     empty.className = "move-empty";
-    empty.textContent = "No moves yet";
+    empty.textContent = savedMoves ? "No moves were played." : "No moves yet";
     moveList.append(empty);
   }
 }
 
 function render(): void {
+  saveFinishedLocalGame();
   renderBoard();
   renderStatus();
   renderMoves();
@@ -599,6 +888,32 @@ async function refreshGuestHistory(): Promise<void> {
   }
 }
 
+async function deleteProfileGame(gameRecord: ProfileGame): Promise<void> {
+  if (!guestToken || !window.confirm(`Remove the game from room ${gameRecord.roomCode} from your history? This will not affect your opponent's history.`)) {
+    return;
+  }
+  try {
+    const response = await emitOnlineEvent("profile:game:delete", {
+      guestToken,
+      gameId: gameRecord.id,
+    });
+    if (!response.profile) throw new Error("The server returned an incomplete guest profile.");
+    updateGuestProfile(response.profile);
+  } catch (error) {
+    profileMessage.textContent = error instanceof Error
+      ? `Could not delete game from history: ${error.message}`
+      : "Could not delete game from history.";
+  }
+}
+
+function deleteLocalGame(gameRecord: LocalGameRecord): void {
+  if (!window.confirm("Remove this local game from this browser's history?")) return;
+  const previousGames = localGames;
+  localGames = localGames.filter((savedGame) => savedGame.id !== gameRecord.id);
+  if (!saveLocalGames()) localGames = previousGames;
+  renderGuestProfile();
+}
+
 function saveOnlineSession(code: string, seatToken: string): boolean {
   try {
     localStorage.setItem(onlineSessionKey, JSON.stringify({ code, seatToken }));
@@ -622,6 +937,10 @@ function clearOnlineSession(): void {
 function applyOnlineRoomState(state: OnlineRoomState): void {
   if (state.code !== onlineRoomCode) return;
   const gameJustFinished = state.status === "finished" && onlineRoomStatus !== "finished";
+  if (gameMode === "saved") {
+    if (gameJustFinished) void refreshGuestHistory();
+    return;
+  }
   try {
     game.load(state.startingFen);
     for (const move of state.moves) {
@@ -660,6 +979,12 @@ function activateOnlineRoom(room: OnlineRoomState, color: PlayerColor, seatToken
 function resetToLocalGame(): void {
   clearOnlineSession();
   gameMode = "local";
+  viewedGame = null;
+  viewedMoves = [];
+  viewedSan = [];
+  viewedPly = 0;
+  localGameId = createLocalGameId();
+  localGameSaved = false;
   onlineRoomCode = null;
   onlineSeatToken = null;
   onlineColor = null;
@@ -783,8 +1108,20 @@ getElement<HTMLButtonElement>("cancel-promotion").addEventListener("click", () =
   pendingPromotion = null;
 });
 
+savedGamePreviousButton.addEventListener("click", () => {
+  if (viewedPly === 0) return;
+  viewedPly -= 1;
+  renderSavedGame();
+});
+
+savedGameNextButton.addEventListener("click", () => {
+  if (viewedPly >= viewedMoves.length) return;
+  viewedPly += 1;
+  renderSavedGame();
+});
+
 undoButton.addEventListener("click", () => {
-  if (gameMode === "online") return;
+  if (gameMode !== "local") return;
   if (game.undo()) {
     agreedDraw = false;
     claimedDraw = null;
@@ -822,6 +1159,10 @@ agreeDrawButton.addEventListener("click", () => {
 });
 
 newGameButton.addEventListener("click", async () => {
+  if (gameMode === "saved") {
+    resetToLocalGame();
+    return;
+  }
   if (gameMode === "online") {
     const prompt = onlineRoomStatus === "waiting"
       ? "Cancel this room and return to local play?"

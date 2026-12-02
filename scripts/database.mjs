@@ -7,6 +7,7 @@ import pg from "pg";
 const { Pool } = pg;
 const schemaPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "schema.sql");
 const guestTokenPattern = /^[A-Za-z0-9_-]{43}$/;
+const gameIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function hashToken(token) {
   return createHash("sha256").update(token).digest("hex");
@@ -76,6 +77,29 @@ export class GameDatabase {
     return this.loadProfile(userId, guestToken);
   }
 
+  async deleteProfileGame(guestToken, gameId) {
+    if (typeof gameId !== "string" || !gameIdPattern.test(gameId)) return null;
+    const userId = await this.findGuestId(guestToken);
+    if (!userId) return null;
+
+    const ownership = await this.pool.query(
+      `SELECT EXISTS (
+         SELECT 1 FROM completed_games
+         WHERE id = $2 AND (white_user_id = $1 OR black_user_id = $1)
+       ) AS owns_game`,
+      [userId, gameId],
+    );
+    if (!ownership.rows[0].owns_game) return null;
+
+    await this.pool.query(
+      `INSERT INTO hidden_completed_games (profile_id, game_id)
+       VALUES ($1, $2)
+       ON CONFLICT (profile_id, game_id) DO NOTHING`,
+      [userId, gameId],
+    );
+    return this.loadProfile(userId, guestToken);
+  }
+
   async loadProfile(userId, guestToken) {
     const [statsResult, historyResult] = await Promise.all([
       this.pool.query(
@@ -91,7 +115,11 @@ export class GameDatabase {
                 OR (black_user_id = $1 AND result = 'white')
            )::INTEGER AS losses
          FROM completed_games
-         WHERE white_user_id = $1 OR black_user_id = $1`,
+         WHERE (white_user_id = $1 OR black_user_id = $1)
+           AND NOT EXISTS (
+             SELECT 1 FROM hidden_completed_games
+             WHERE profile_id = $1 AND game_id = completed_games.id
+           )`,
         [userId],
       ),
       this.pool.query(
@@ -108,7 +136,11 @@ export class GameDatabase {
            moves,
            finished_at
          FROM completed_games
-         WHERE white_user_id = $1 OR black_user_id = $1
+         WHERE (white_user_id = $1 OR black_user_id = $1)
+           AND NOT EXISTS (
+             SELECT 1 FROM hidden_completed_games
+             WHERE profile_id = $1 AND game_id = completed_games.id
+           )
          ORDER BY finished_at DESC
          LIMIT 25`,
         [userId],

@@ -29,6 +29,12 @@ CREATE TABLE IF NOT EXISTS completed_games (
   finished_at TIMESTAMPTZ NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS hidden_completed_games (
+  profile_id UUID NOT NULL REFERENCES guest_profiles(id) ON DELETE CASCADE,
+  game_id UUID NOT NULL REFERENCES completed_games(id) ON DELETE CASCADE,
+  PRIMARY KEY (profile_id, game_id)
+);
+
 CREATE INDEX IF NOT EXISTS completed_games_white_user_finished
   ON completed_games (white_user_id, finished_at DESC);
 CREATE INDEX IF NOT EXISTS completed_games_black_user_finished

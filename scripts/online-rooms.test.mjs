@@ -141,6 +141,7 @@ test("PostgreSQL room storage associates completed games with server-resolved gu
   ]);
   const savedRooms = new Map();
   const savedGames = new Map();
+  const hiddenGames = new Map();
   const database = {
     async loadRooms() {
       return [...savedRooms.values()];
@@ -166,7 +167,8 @@ test("PostgreSQL room storage associates completed games with server-resolved gu
       if (!guestIds.has(token)) return null;
       const userId = guestIds.get(token);
       const games = [...savedGames.values()]
-        .filter((game) => game.whiteUserId === userId || game.blackUserId === userId)
+        .filter((game) => (game.whiteUserId === userId || game.blackUserId === userId)
+          && !hiddenGames.get(userId)?.has(game.roomCode))
         .map((game) => ({
           id: game.roomCode,
           roomCode: game.roomCode,
@@ -183,6 +185,14 @@ test("PostgreSQL room storage associates completed games with server-resolved gu
         stats: { games: games.length, wins, draws, losses: games.length - wins - draws },
         games,
       };
+    },
+    async deleteProfileGame(token, gameId) {
+      const userId = guestIds.get(token);
+      const game = savedGames.get(gameId);
+      if (!userId || !game || (game.whiteUserId !== userId && game.blackUserId !== userId)) return null;
+      if (!hiddenGames.has(userId)) hiddenGames.set(userId, new Set());
+      hiddenGames.get(userId).add(gameId);
+      return this.getProfile(token);
     },
   };
   const server = await startRoomServer(dataDirectory, database);
@@ -241,6 +251,20 @@ test("PostgreSQL room storage associates completed games with server-resolved gu
   assert.equal(history.stats.games, 1);
   assert.equal(history.stats.wins, 1);
   assert.equal(history.games[0].reason, "checkmate");
+  const deleted = await request(whiteClient, "profile:game:delete", {
+    guestToken: "white-guest-token",
+    gameId: history.games[0].id,
+  });
+  assert.equal(deleted.ok, true);
+  assert.equal(deleted.profile.stats.games, 0);
+  assert.deepEqual(deleted.profile.games, []);
+  const opponentHistory = await request(blackClient, "profile:history", { guestToken: "black-guest-token" });
+  assert.equal(opponentHistory.stats.games, 1);
+  const repeatedDeletion = await request(whiteClient, "profile:game:delete", {
+    guestToken: "white-guest-token",
+    gameId: history.games[0].id,
+  });
+  assert.equal(repeatedDeletion.ok, true);
   const unauthorizedHistory = await request(whiteClient, "profile:history", { guestToken: "unknown-token" });
   assert.equal(unauthorizedHistory.ok, false);
 });
